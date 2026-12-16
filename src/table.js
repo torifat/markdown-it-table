@@ -49,56 +49,41 @@ function getLine(state, line) {
 }
 
 function escapedSplit(str) {
-  var result = [],
-    pos = 0,
-    max = str.length,
-    ch,
-    escapes = 0,
-    lastPos = 0,
-    backTicked = false,
-    lastBackTick = 0;
-
-  ch = str.charCodeAt(pos);
-
-  while (pos < max) {
-    if (ch === 0x60 /* ` */) {
-      if (backTicked) {
-        // make \` close code sequence, but not open it;
-        // the reason is: `\` is correct code block
-        backTicked = false;
-        lastBackTick = pos;
-      } else if (escapes % 2 === 0) {
-        backTicked = true;
-        lastBackTick = pos;
-      }
-    } else if (ch === 0x7c /* | */ && escapes % 2 === 0 && !backTicked) {
-      result.push(str.substring(lastPos, pos));
-      lastPos = pos + 1;
-    }
-
-    if (ch === 0x5c /* \ */) {
-      escapes++;
-    } else {
-      escapes = 0;
-    }
-
-    pos++;
-
-    // If there was an un-closed backtick, go back to just after
-    // the last backtick, but as if it was a normal character
-    if (pos === max && backTicked) {
-      backTicked = false;
-      pos = lastBackTick + 1;
-      // The character before `pos` is the backtick, so no escapes are pending.
-      escapes = 0;
-    }
-
-    ch = str.charCodeAt(pos);
+  // An unmatched run is literal text. Check for a possible closer before
+  // treating pipes as code, without rescanning the row for every opener.
+  const lastRunByLength = new Map();
+  for (const run of str.matchAll(/`+/g)) {
+    lastRunByLength.set(run[0].length, run.index);
   }
 
-  result.push(str.substring(lastPos));
-
-  return result;
+  const cells = [];
+  let cellStart = 0;
+  let codeDelimiterLength = 0;
+  let pos = 0;
+  while (pos < str.length) {
+    if (!codeDelimiterLength && str[pos] === "\\") {
+      pos += 2;
+      continue;
+    }
+    if (str[pos] === "`") {
+      const start = pos;
+      while (str[pos] === "`") pos++;
+      const length = pos - start;
+      if (length === codeDelimiterLength) {
+        codeDelimiterLength = 0;
+      } else if (!codeDelimiterLength && lastRunByLength.get(length) > start) {
+        codeDelimiterLength = length;
+      }
+      continue;
+    }
+    if (!codeDelimiterLength && str[pos] === "|") {
+      cells.push(str.slice(cellStart, pos));
+      cellStart = pos + 1;
+    }
+    pos++;
+  }
+  cells.push(str.slice(cellStart));
+  return cells;
 }
 
 // Splits a trimmed row into cells. Only an unescaped pipe at either end is a

@@ -19,6 +19,21 @@ describe("markdown-it-table", () => {
 
   it("should parse simple table", testMd("simple"));
 
+  it("keeps a pipe inside a double-backtick code span in one cell", testMd("code-span-pipe"));
+
+  it.for([
+    ["``literal", "`a|b`"],
+    ["\\``a|b`", "next"],
+    ["`a|b\\`", "next"],
+  ])("preserves the cell boundaries in %s | %s", ([first, second], ctx) => {
+    const input = `| A | B |\n| --- | --- |\n| ${first} | ${second} |`;
+    const html = ctx.md.render(input);
+    ctx.expect(html.match(/<td>/g)).toHaveLength(2);
+    for (const cell of [first, second]) {
+      ctx.expect(html).toContain(`<td>\n<p>${ctx.md.renderInline(cell)}</p>\n</td>`);
+    }
+  });
+
   it("should parse complex table", testMd("complex"));
 
   it("should parse cell with blockquote", testMd("blockquote"));
