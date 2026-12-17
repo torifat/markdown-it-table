@@ -48,64 +48,59 @@ function getLine(state, line) {
   return state.src.substr(pos, max - pos);
 }
 
-function escapedSplit(str) {
-  var result = [],
-    pos = 0,
-    max = str.length,
-    ch,
-    escapes = 0,
-    lastPos = 0,
-    backTicked = false,
-    lastBackTick = 0;
+// Use the active inline rules in silent mode so HTML, autolinks and link
+// destinations consume their own backticks before we look for code spans.
+function collectCodePipes(inline, start, end, pipes) {
+  const { src, md } = inline;
+  for (let pos = start; pos < end;) {
+    inline.pos = pos;
+    md.inline.skipToken(inline);
+    const next = inline.pos;
 
-  ch = str.charCodeAt(pos);
-
-  while (pos < max) {
-    if (ch === 0x60 /* ` */) {
-      if (backTicked) {
-        // make \` close code sequence, but not open it;
-        // the reason is: `\` is correct code block
-        backTicked = false;
-        lastBackTick = pos;
-      } else if (escapes % 2 === 0) {
-        backTicked = true;
-        lastBackTick = pos;
+    if (src[pos] === "`") {
+      // An unmatched run consumes just the backticks and contains no pipes.
+      for (let i = pos; i < next; i++) {
+        if (src[i] === "|") pipes.add(i);
       }
-    } else if (ch === 0x7c /* | */ && escapes % 2 === 0 && !backTicked) {
-      result.push(str.substring(lastPos, pos));
-      lastPos = pos + 1;
+    } else if (src[pos] === "[" || src.startsWith("![", pos)) {
+      // Links and images are skipped as one token. Their labels can contain
+      // inline code even though their destinations and titles cannot.
+      const bracket = src[pos] === "[" ? pos : pos + 1;
+      if (next > bracket + 1) {
+        const labelEnd = md.helpers.parseLinkLabel(inline, bracket, bracket === pos);
+        collectCodePipes(inline, bracket + 1, labelEnd, pipes);
+      }
     }
+    pos = next;
+  }
+}
 
-    if (ch === 0x5c /* \ */) {
-      escapes++;
-    } else {
-      escapes = 0;
-    }
-
-    pos++;
-
-    // If there was an un-closed backtick, go back to just after
-    // the last backtick, but as if it was a normal character
-    if (pos === max && backTicked) {
-      backTicked = false;
-      pos = lastBackTick + 1;
-      // The character before `pos` is the backtick, so no escapes are pending.
-      escapes = 0;
-    }
-
-    ch = str.charCodeAt(pos);
+function escapedSplit(str, state) {
+  const codePipes = new Set();
+  if (str.includes("`")) {
+    const inline = new state.md.inline.State(str, state.md, state.env, []);
+    collectCodePipes(inline, 0, str.length, codePipes);
   }
 
-  result.push(str.substring(lastPos));
-
-  return result;
+  const cells = [];
+  let cellStart = 0;
+  for (let pos = 0; pos < str.length; pos++) {
+    if (str[pos] === "\\") {
+      pos++;
+    } else if (str[pos] === "|" && !codePipes.has(pos)) {
+      cells.push(str.slice(cellStart, pos));
+      cellStart = pos + 1;
+    }
+  }
+  cells.push(str.slice(cellStart));
+  return cells;
 }
 
 // Splits a trimmed row into cells. Only an unescaped pipe at either end is a
 // delimiter, so `\|` at the end of a row stays in the last cell. A row of a
 // single `|` is one empty cell.
-function splitRow(lineText) {
-  const columns = escapedSplit(lineText);
+function splitRow(lineText, state) {
+  const columns = escapedSplit(lineText, state);
   if (columns.length && columns[0] === "") columns.shift();
   if (columns.length && columns[columns.length - 1] === "") columns.pop();
   return columns.length ? columns : [""];
@@ -240,7 +235,7 @@ export default function table(state, startLine, endLine, silent) {
   if (state.sCount[startLine] - state.blkIndent >= 4) {
     return false;
   }
-  columns = splitRow(lineText);
+  columns = splitRow(lineText, state);
 
   // header row will define an amount of columns in the entire table,
   // and align row shouldn't be smaller than that (the rest of the rows can)
@@ -303,7 +298,7 @@ export default function table(state, startLine, endLine, silent) {
     if (state.sCount[nextLine] - state.blkIndent >= 4) {
       break;
     }
-    columns = splitRow(lineText);
+    columns = splitRow(lineText, state);
 
     token = state.push("tr_open", "tr", 1);
 
