@@ -22,6 +22,24 @@ describe("markdown-it-table", () => {
   it("keeps a pipe inside a double-backtick code span in one cell", testMd("code-span-pipe"));
 
   it.for([
+    ['<span title="``">x</span>', '<span title="``">z</span>'],
+    ["<https://e.com/``>", "<https://e.com/``>"],
+    ["[x](https://e.com/``)", "[z](https://e.com/``)"],
+    ["[``a|b``](https://e.com/``)", "[z](https://e.com/``)"],
+    ["![``a|b``](image-``.png)", "![z](image-``.png)"],
+  ])("keeps inline markup in separate cells: %s and %s", ([first, last], ctx) => {
+    const cells = [first, "y", last];
+    const row = `| ${cells.join(" | ")} |`;
+    const html = ctx.md.render(`${row}\n| --- | --- | --- |\n${row}`);
+    for (const tag of ["th", "td"]) {
+      const expected = cells.map(
+        (cell) => `<${tag}>\n<p>${ctx.md.renderInline(cell)}</p>\n</${tag}>`,
+      );
+      ctx.expect(html).toContain(`<tr>\n${expected.join("\n")}\n</tr>`);
+    }
+  });
+
+  it.for([
     ["``literal", "`a|b`"],
     ["\\``a|b`", "next"],
     ["`a|b\\`", "next"],

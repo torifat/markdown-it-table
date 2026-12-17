@@ -48,39 +48,49 @@ function getLine(state, line) {
   return state.src.substr(pos, max - pos);
 }
 
-function escapedSplit(str) {
-  // An unmatched run is literal text. Check for a possible closer before
-  // treating pipes as code, without rescanning the row for every opener.
-  const lastRunByLength = new Map();
-  for (const run of str.matchAll(/`+/g)) {
-    lastRunByLength.set(run[0].length, run.index);
+// Use the active inline rules in silent mode so HTML, autolinks and link
+// destinations consume their own backticks before we look for code spans.
+function collectCodePipes(inline, start, end, pipes) {
+  const { src, md } = inline;
+  for (let pos = start; pos < end;) {
+    inline.pos = pos;
+    md.inline.skipToken(inline);
+    const next = inline.pos;
+
+    if (src[pos] === "`") {
+      // An unmatched run consumes just the backticks and contains no pipes.
+      for (let i = pos; i < next; i++) {
+        if (src[i] === "|") pipes.add(i);
+      }
+    } else if (src[pos] === "[" || src.startsWith("![", pos)) {
+      // Links and images are skipped as one token. Their labels can contain
+      // inline code even though their destinations and titles cannot.
+      const bracket = src[pos] === "[" ? pos : pos + 1;
+      if (next > bracket + 1) {
+        const labelEnd = md.helpers.parseLinkLabel(inline, bracket, bracket === pos);
+        collectCodePipes(inline, bracket + 1, labelEnd, pipes);
+      }
+    }
+    pos = next;
+  }
+}
+
+function escapedSplit(str, state) {
+  const codePipes = new Set();
+  if (str.includes("`")) {
+    const inline = new state.md.inline.State(str, state.md, state.env, []);
+    collectCodePipes(inline, 0, str.length, codePipes);
   }
 
   const cells = [];
   let cellStart = 0;
-  let codeDelimiterLength = 0;
-  let pos = 0;
-  while (pos < str.length) {
-    if (!codeDelimiterLength && str[pos] === "\\") {
-      pos += 2;
-      continue;
-    }
-    if (str[pos] === "`") {
-      const start = pos;
-      while (str[pos] === "`") pos++;
-      const length = pos - start;
-      if (length === codeDelimiterLength) {
-        codeDelimiterLength = 0;
-      } else if (!codeDelimiterLength && lastRunByLength.get(length) > start) {
-        codeDelimiterLength = length;
-      }
-      continue;
-    }
-    if (!codeDelimiterLength && str[pos] === "|") {
+  for (let pos = 0; pos < str.length; pos++) {
+    if (str[pos] === "\\") {
+      pos++;
+    } else if (str[pos] === "|" && !codePipes.has(pos)) {
       cells.push(str.slice(cellStart, pos));
       cellStart = pos + 1;
     }
-    pos++;
   }
   cells.push(str.slice(cellStart));
   return cells;
@@ -89,8 +99,8 @@ function escapedSplit(str) {
 // Splits a trimmed row into cells. Only an unescaped pipe at either end is a
 // delimiter, so `\|` at the end of a row stays in the last cell. A row of a
 // single `|` is one empty cell.
-function splitRow(lineText) {
-  const columns = escapedSplit(lineText);
+function splitRow(lineText, state) {
+  const columns = escapedSplit(lineText, state);
   if (columns.length && columns[0] === "") columns.shift();
   if (columns.length && columns[columns.length - 1] === "") columns.pop();
   return columns.length ? columns : [""];
@@ -225,7 +235,7 @@ export default function table(state, startLine, endLine, silent) {
   if (state.sCount[startLine] - state.blkIndent >= 4) {
     return false;
   }
-  columns = splitRow(lineText);
+  columns = splitRow(lineText, state);
 
   // header row will define an amount of columns in the entire table,
   // and align row shouldn't be smaller than that (the rest of the rows can)
@@ -288,7 +298,7 @@ export default function table(state, startLine, endLine, silent) {
     if (state.sCount[nextLine] - state.blkIndent >= 4) {
       break;
     }
-    columns = splitRow(lineText);
+    columns = splitRow(lineText, state);
 
     token = state.push("tr_open", "tr", 1);
 
